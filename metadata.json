@@ -1,0 +1,5 @@
+{
+  "name": "POS Hierros",
+  "description": "Sistema de punto de venta, inventario, compras, caja, presupuestos y reportes.",
+  "requestFramePermissions": []
+}
