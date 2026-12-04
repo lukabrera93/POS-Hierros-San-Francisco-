@@ -1,0 +1,310 @@
+{
+  "entities": {
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Espacio de trabajo del negocio Hierros San Francisco vinculado a una cuenta de Google.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "negocioNombre": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "nextVentaNumero": { "type": "integer" },
+        "nextPresupuestoNumero": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "negocioNombre", "nextVentaNumero", "nextPresupuestoNumero", "createdAt", "updatedAt"]
+    },
+    "AppUser": {
+      "title": "AppUser",
+      "description": "Usuario interno de la aplicación con rol y clave propia dentro del espacio vinculado.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nombre": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "usuario": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "claveHash": { "type": "string", "minLength": 16, "maxLength": 200 },
+        "rol": { "type": "string", "enum": ["administrador", "cajero", "deposito"] },
+        "activo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "nombre", "usuario", "claveHash", "rol", "activo", "createdAt", "updatedAt"]
+    },
+    "Producto": {
+      "title": "Producto",
+      "description": "Producto de hierrería con costo, margen, precio y stock.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nombre": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "medida": { "type": "string", "maxLength": 80 },
+        "costoVigente": { "type": "integer" },
+        "porcentajeGanancia": { "type": "number" },
+        "precioVenta": { "type": "integer" },
+        "stockActual": { "type": "integer" },
+        "stockMinimo": { "type": "integer" },
+        "activo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "nombre", "medida", "costoVigente", "porcentajeGanancia", "precioVenta", "stockActual", "stockMinimo", "activo", "createdAt", "updatedAt"]
+    },
+    "HistorialPrecio": {
+      "title": "HistorialPrecio",
+      "description": "Registro histórico de cambios de costo y precio de venta.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productoId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fechaHora": { "type": "string", "minLength": 10, "maxLength": 32 },
+        "costoAnterior": { "type": "integer" },
+        "costoNuevo": { "type": "integer" },
+        "precioAnterior": { "type": "integer" },
+        "precioNuevo": { "type": "integer" },
+        "origen": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "usuarioId": { "type": "string", "maxLength": 128 },
+        "usuarioNombre": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "productoId", "fechaHora", "costoAnterior", "costoNuevo", "precioAnterior", "precioNuevo", "origen", "usuarioId", "usuarioNombre", "createdAt"]
+    },
+    "MovimientoStock": {
+      "title": "MovimientoStock",
+      "description": "Movimiento de inventario (compra, venta, anulación, ajuste).",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productoId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fechaHora": { "type": "string", "minLength": 10, "maxLength": 32 },
+        "tipo": { "type": "string", "enum": ["compra", "venta", "anulacion_venta", "ajuste_entrada", "ajuste_salida", "inventario_inicial", "anulacion_compra"] },
+        "cantidad": { "type": "integer" },
+        "stockResultante": { "type": "integer" },
+        "referenciaId": { "type": "string", "maxLength": 128 },
+        "motivo": { "type": "string", "maxLength": 300 },
+        "usuarioId": { "type": "string", "maxLength": 128 },
+        "usuarioNombre": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "productoId", "fechaHora", "tipo", "cantidad", "stockResultante", "referenciaId", "motivo", "usuarioId", "usuarioNombre", "createdAt"]
+    },
+    "Proveedor": {
+      "title": "Proveedor",
+      "description": "Ficha de proveedor.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nombre": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "ruc": { "type": "string", "maxLength": 40 },
+        "telefono": { "type": "string", "maxLength": 40 },
+        "ciudad": { "type": "string", "maxLength": 80 },
+        "contacto": { "type": "string", "maxLength": 100 },
+        "notas": { "type": "string", "maxLength": 500 },
+        "activo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "nombre", "ruc", "telefono", "ciudad", "contacto", "notas", "activo", "createdAt", "updatedAt"]
+    },
+    "Cliente": {
+      "title": "Cliente",
+      "description": "Ficha de cliente.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nombre": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "rucCi": { "type": "string", "maxLength": 40 },
+        "telefono": { "type": "string", "maxLength": 40 },
+        "direccion": { "type": "string", "maxLength": 200 },
+        "notas": { "type": "string", "maxLength": 500 },
+        "activo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "nombre", "rucCi", "telefono", "direccion", "notas", "activo", "createdAt", "updatedAt"]
+    },
+    "Compra": {
+      "title": "Compra",
+      "description": "Compra de mercaderías con detalle acotado de ítems.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fechaHora": { "type": "string", "minLength": 10, "maxLength": 32 },
+        "proveedorId": { "type": "string", "maxLength": 128 },
+        "proveedorNombre": { "type": "string", "maxLength": 140 },
+        "nroComprobante": { "type": "string", "maxLength": 80 },
+        "lugarCompra": { "type": "string", "maxLength": 120 },
+        "formaPago": { "type": "string", "enum": ["efectivo_caja", "otro"] },
+        "total": { "type": "integer" },
+        "usuarioId": { "type": "string", "maxLength": 128 },
+        "usuarioNombre": { "type": "string", "maxLength": 100 },
+        "estado": { "type": "string", "enum": ["registrada", "anulada"] },
+        "items": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "fechaHora", "proveedorId", "proveedorNombre", "nroComprobante", "lugarCompra", "formaPago", "total", "usuarioId", "usuarioNombre", "estado", "items", "createdAt"]
+    },
+    "Venta": {
+      "title": "Venta",
+      "description": "Venta registrada con pagos y detalle de ítems.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "numero": { "type": "integer" },
+        "fechaHora": { "type": "string", "minLength": 10, "maxLength": 32 },
+        "clienteId": { "type": "string", "maxLength": 128 },
+        "clienteNombre": { "type": "string", "maxLength": 140 },
+        "usuarioId": { "type": "string", "maxLength": 128 },
+        "usuarioNombre": { "type": "string", "maxLength": 100 },
+        "total": { "type": "integer" },
+        "pagoEfectivo": { "type": "integer" },
+        "pagoTransferencia": { "type": "integer" },
+        "vuelto": { "type": "integer" },
+        "estado": { "type": "string", "enum": ["completada", "anulada"] },
+        "anuladaEn": { "type": "string", "maxLength": 32 },
+        "anuladaPor": { "type": "string", "maxLength": 100 },
+        "motivoAnulacion": { "type": "string", "maxLength": 300 },
+        "items": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "numero", "fechaHora", "clienteId", "clienteNombre", "usuarioId", "usuarioNombre", "total", "pagoEfectivo", "pagoTransferencia", "vuelto", "estado", "anuladaEn", "anuladaPor", "motivoAnulacion", "items", "createdAt", "updatedAt"]
+    },
+    "Presupuesto": {
+      "title": "Presupuesto",
+      "description": "Presupuesto emitido con validez y detalle acotado.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "numero": { "type": "integer" },
+        "fechaHora": { "type": "string", "minLength": 10, "maxLength": 32 },
+        "validoHasta": { "type": "string", "minLength": 10, "maxLength": 32 },
+        "cliente": { "type": "string", "maxLength": 140 },
+        "observaciones": { "type": "string", "maxLength": 400 },
+        "usuarioId": { "type": "string", "maxLength": 128 },
+        "usuarioNombre": { "type": "string", "maxLength": 100 },
+        "total": { "type": "integer" },
+        "estado": { "type": "string", "enum": ["pendiente", "rechazado", "convertido"] },
+        "ventaId": { "type": "string", "maxLength": 128 },
+        "items": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "numero", "fechaHora", "validoHasta", "cliente", "observaciones", "usuarioId", "usuarioNombre", "total", "estado", "ventaId", "items", "createdAt", "updatedAt"]
+    },
+    "Caja": {
+      "title": "Caja",
+      "description": "Sesión de caja diaria.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "abiertaEn": { "type": "string", "minLength": 10, "maxLength": 32 },
+        "usuarioAperturaId": { "type": "string", "maxLength": 128 },
+        "usuarioAperturaNombre": { "type": "string", "maxLength": 100 },
+        "montoInicial": { "type": "integer" },
+        "cerradaEn": { "type": "string", "maxLength": 32 },
+        "usuarioCierreId": { "type": "string", "maxLength": 128 },
+        "usuarioCierreNombre": { "type": "string", "maxLength": 100 },
+        "efectivoEsperado": { "type": "integer" },
+        "efectivoContado": { "type": "integer" },
+        "diferencia": { "type": "integer" },
+        "observaciones": { "type": "string", "maxLength": 400 },
+        "estado": { "type": "string", "enum": ["abierta", "cerrada"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "abiertaEn", "usuarioAperturaId", "usuarioAperturaNombre", "montoInicial", "cerradaEn", "usuarioCierreId", "usuarioCierreNombre", "efectivoEsperado", "efectivoContado", "diferencia", "observaciones", "estado", "createdAt", "updatedAt"]
+    },
+    "MovimientoCaja": {
+      "title": "MovimientoCaja",
+      "description": "Ingreso o egreso asociado a una caja.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "cajaId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fechaHora": { "type": "string", "minLength": 10, "maxLength": 32 },
+        "tipo": { "type": "string", "enum": ["ingreso", "egreso"] },
+        "concepto": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "formaPago": { "type": "string", "enum": ["efectivo", "transferencia", "otro"] },
+        "monto": { "type": "integer" },
+        "referenciaId": { "type": "string", "maxLength": 128 },
+        "descripcion": { "type": "string", "maxLength": 300 },
+        "usuarioId": { "type": "string", "maxLength": 128 },
+        "usuarioNombre": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "cajaId", "fechaHora", "tipo", "concepto", "formaPago", "monto", "referenciaId", "descripcion", "usuarioId", "usuarioNombre", "createdAt"]
+    },
+    "Auditoria": {
+      "title": "Auditoria",
+      "description": "Bitácora de auditoría operativa.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "usuarioId": { "type": "string", "maxLength": 128 },
+        "usuarioNombre": { "type": "string", "maxLength": 100 },
+        "fechaHora": { "type": "string", "minLength": 10, "maxLength": 32 },
+        "accion": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "tabla": { "type": "string", "maxLength": 60 },
+        "registroId": { "type": "string", "maxLength": 128 },
+        "detalle": { "type": "string", "maxLength": 500 },
+        "motivo": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "usuarioId", "usuarioNombre", "fechaHora", "accion", "tabla", "registroId", "detalle", "motivo", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "Espacio principal del negocio perteneciente al usuario de Google autenticado."
+    },
+    "/workspaces/{workspaceId}/appUsers/{userId}": {
+      "schema": { "$ref": "#/entities/AppUser" },
+      "description": "Usuarios internos y roles del negocio."
+    },
+    "/workspaces/{workspaceId}/productos/{productoId}": {
+      "schema": { "$ref": "#/entities/Producto" },
+      "description": "Catálogo de productos e inventario."
+    },
+    "/workspaces/{workspaceId}/historialPrecios/{histId}": {
+      "schema": { "$ref": "#/entities/HistorialPrecio" },
+      "description": "Historial de cambios de costo y precio."
+    },
+    "/workspaces/{workspaceId}/movimientosStock/{movId}": {
+      "schema": { "$ref": "#/entities/MovimientoStock" },
+      "description": "Movimientos de entrada y salida de stock."
+    },
+    "/workspaces/{workspaceId}/proveedores/{proveedorId}": {
+      "schema": { "$ref": "#/entities/Proveedor" },
+      "description": "Proveedores del negocio."
+    },
+    "/workspaces/{workspaceId}/clientes/{clienteId}": {
+      "schema": { "$ref": "#/entities/Cliente" },
+      "description": "Clientes del negocio."
+    },
+    "/workspaces/{workspaceId}/compras/{compraId}": {
+      "schema": { "$ref": "#/entities/Compra" },
+      "description": "Compras registradas."
+    },
+    "/workspaces/{workspaceId}/ventas/{ventaId}": {
+      "schema": { "$ref": "#/entities/Venta" },
+      "description": "Ventas y anulaciones."
+    },
+    "/workspaces/{workspaceId}/presupuestos/{presupuestoId}": {
+      "schema": { "$ref": "#/entities/Presupuesto" },
+      "description": "Presupuestos emitidos."
+    },
+    "/workspaces/{workspaceId}/cajas/{cajaId}": {
+      "schema": { "$ref": "#/entities/Caja" },
+      "description": "Cajas abiertas y cerradas."
+    },
+    "/workspaces/{workspaceId}/movimientosCaja/{movCajaId}": {
+      "schema": { "$ref": "#/entities/MovimientoCaja" },
+      "description": "Movimientos de efectivo y transferencia de cada caja."
+    },
+    "/workspaces/{workspaceId}/auditoria/{auditId}": {
+      "schema": { "$ref": "#/entities/Auditoria" },
+      "description": "Registro de auditoría."
+    }
+  }
+}
