@@ -435,6 +435,12 @@ let googleReadyResolve: (() => void) | null = null;
 const googleReadyPromise = new Promise<void>((resolve) => {
   googleReadyResolve = resolve;
 });
+setTimeout(() => {
+  if (googleReadyResolve) {
+    googleReadyResolve();
+    googleReadyResolve = null;
+  }
+}, 4000);
 
 subscribeGoogleAuth((u) => {
   const prevUid = currentGoogleUser?.uid || null;

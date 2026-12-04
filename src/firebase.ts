@@ -133,5 +133,12 @@ export async function signOutGoogleAccount(): Promise<void> {
 export function subscribeGoogleAuth(
   cb: (user: User | null) => void
 ): () => void {
-  return onAuthStateChanged(auth, cb);
+  return onAuthStateChanged(
+    auth,
+    cb,
+    (err) => {
+      console.warn("Firebase Auth state warning:", err);
+      cb(null);
+    }
+  );
 }

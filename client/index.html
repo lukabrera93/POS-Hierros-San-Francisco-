@@ -17,7 +17,11 @@
     if (params.get("modo") === "escritorio") {
       localStorage.setItem("pos_view", "desktop");
     } else if (window.matchMedia && window.matchMedia("(max-width: 640px)").matches && localStorage.getItem("pos_view") !== "desktop") {
-      window.location.replace("./movil.html" + (window.location.search || ""));
+      var p = window.location.pathname || "/";
+      var target = (p.endsWith("/") || /\.html$/i.test(p))
+        ? "./movil.html"
+        : p.replace(/\/+$/, "") + "/movil.html";
+      window.location.replace(target + (window.location.search || ""));
       return;
     }
     var t = localStorage.getItem("pos_theme");
@@ -1524,18 +1528,41 @@ window.addEventListener("hsf-data-changed",function(){if(ME)cargar()});
 iniciar();
 };
 
+function showBootError(msgText){
+  var au=document.getElementById("auth");
+  var ap=document.getElementById("app");
+  var ld=document.getElementById("auth-loading");
+  var am=document.getElementById("amsg");
+  if(ap)ap.hidden=true;
+  if(au)au.hidden=false;
+  if(ld)ld.hidden=true;
+  if(am)am.innerHTML='<div class="msg bad">'+(msgText||'No se pudo cargar la aplicación. Recargá la página o verificá tu conexión.')+'</div>';
+}
+window.addEventListener("error",function(ev){
+  if(!__started&&ev&&ev.message)showBootError("Error al iniciar: "+ev.message);
+});
+window.addEventListener("unhandledrejection",function(ev){
+  if(!__started){
+    var r=ev&&ev.reason;
+    showBootError("Error al iniciar: "+(r&&r.message?r.message:String(r||"desconocido")));
+  }
+});
+
 if(window.HSF_API){
   window.__HSF_START();
 }else{
   window.addEventListener("hsf-bridge-ready",function(){window.__HSF_START()});
+  var modScript=document.querySelector('script[type="module"]');
+  if(modScript){
+    modScript.addEventListener("error",function(){
+      showBootError("No se pudieron cargar los scripts del sistema. Verificá que la carpeta assets/ esté publicada en GitHub Pages.");
+    });
+  }
   setTimeout(function(){
     if(!window.HSF_API){
-      var ld=document.getElementById("auth-loading");
-      var am=document.getElementById("amsg");
-      if(ld)ld.hidden=true;
-      if(am)am.innerHTML='<div class="msg bad">No se pudo cargar la aplicación. Verificá tu conexión o compilá los archivos para GitHub Pages.</div>';
+      showBootError("No se pudo iniciar la aplicación. Verificá tu conexión o recargá la página.");
     }
-  },8000);
+  },5000);
 }
 })();
 </script>
