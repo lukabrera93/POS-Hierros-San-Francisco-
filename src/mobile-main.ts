@@ -1,4 +1,5 @@
 import { mountPosBridge } from "./pos-backend.js";
+import { mountPwaSupport } from "./pwa.js";
 
 declare global {
   interface Window {
@@ -7,6 +8,7 @@ declare global {
 }
 
 mountPosBridge();
+mountPwaSupport();
 
 if (typeof window.__HSF_START === "function") {
   window.__HSF_START();

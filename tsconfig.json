@@ -8,7 +8,8 @@
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
     "noEmit": true,
-    "resolveJsonModule": true
+    "resolveJsonModule": true,
+    "types": ["node", "vite/client", "vite-plugin-pwa/client"]
   },
   "include": ["server.ts", "src/**/*.ts"]
 }

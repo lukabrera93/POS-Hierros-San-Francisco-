@@ -66,19 +66,22 @@ fs.writeFileSync(path.join(distDir, "404.html"), notFoundHtml, "utf8");
 fs.rmSync(docsDir, { recursive: true, force: true });
 fs.cpSync(distDir, docsDir, { recursive: true });
 
-// 3. Mirror compiled static artifacts -> repo root (supports GitHub Pages "Deploy from branch -> / (root)")
-const rootAssetsDir = path.join(rootDir, "assets");
-const distAssetsDir = path.join(distDir, "assets");
-if (fs.existsSync(distAssetsDir)) {
-  fs.rmSync(rootAssetsDir, { recursive: true, force: true });
-  fs.cpSync(distAssetsDir, rootAssetsDir, { recursive: true });
-}
-
-for (const file of ["index.html", "movil.html", "404.html", ".nojekyll"]) {
-  const srcFile = path.join(distDir, file);
-  if (fs.existsSync(srcFile)) {
-    fs.copyFileSync(srcFile, path.join(rootDir, file));
+// 3. Mirror compiled static & PWA artifacts -> repo root (supports GitHub Pages "Deploy from branch -> / (root)")
+for (const entry of fs.readdirSync(rootDir)) {
+  if (/^workbox-.*\.js$/i.test(entry)) {
+    fs.rmSync(path.join(rootDir, entry), { force: true });
   }
 }
 
-console.log("GitHub Pages artifacts synced to dist/, docs/, and root /.");
+for (const entry of fs.readdirSync(distDir, { withFileTypes: true })) {
+  const srcPath = path.join(distDir, entry.name);
+  const destPath = path.join(rootDir, entry.name);
+  if (entry.isDirectory()) {
+    fs.rmSync(destPath, { recursive: true, force: true });
+    fs.cpSync(srcPath, destPath, { recursive: true });
+  } else {
+    fs.copyFileSync(srcPath, destPath);
+  }
+}
+
+console.log("GitHub Pages & PWA artifacts synced to dist/, docs/, and root /.");

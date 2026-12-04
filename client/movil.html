@@ -7,6 +7,14 @@
 <meta name="description" content="Versión móvil táctil del sistema de ventas, inventario, compras, caja, presupuestos y reportes.">
 <meta property="og:title" content="Hierros San Francisco · Móvil">
 <meta property="og:description" content="Versión móvil táctil del sistema de ventas, inventario, compras, caja, presupuestos y reportes.">
+<meta name="theme-color" content="#A81212">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Hierros SF">
+<link rel="apple-touch-icon" href="./apple-touch-icon.png">
+<link rel="icon" type="image/svg+xml" href="./icon.svg">
+<link rel="icon" type="image/png" sizes="192x192" href="./pwa-192x192.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -803,6 +811,28 @@ th{color:var(--mut);font-size:12px;font-weight:600}
   #printarea th{background:#eee}
   #printarea .n{text-align:right}
 }
+.inst-btn{border-color:var(--acc);color:var(--acctext);font-weight:600}
+.offline-bar{
+  position:fixed;
+  left:12px;
+  right:12px;
+  bottom:calc(68px + var(--safe-b));
+  z-index:34;
+  max-width:460px;
+  margin:0 auto;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  gap:8px;
+  padding:8px 12px;
+  border-radius:10px;
+  background:var(--warnbg);
+  color:var(--warn);
+  border:1px solid var(--warn);
+  box-shadow:var(--shadow-lg);
+  font:600 12.5px/1.2 "Plus Jakarta Sans",system-ui,sans-serif;
+}
+.offline-dot{width:8px;height:8px;border-radius:50%;background:var(--warn);flex-shrink:0}
 </style>
 </head>
 <body>
@@ -855,7 +885,13 @@ th{color:var(--mut);font-size:12px;font-weight:600}
       <button type="button" class="theme-opt" data-theme-set="light" aria-pressed="true">☀ Claro</button>
       <button type="button" class="theme-opt" data-theme-set="dark" aria-pressed="false">☾ Oscuro</button>
     </div>
-    <a class="sec" href="./index.html?modo=escritorio" id="auth-desk">Cambiar a versión escritorio</a>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;width:100%">
+      <button type="button" class="sec inst-btn" id="minst-auth-btn" hidden>
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        <span>Instalar aplicación</span>
+      </button>
+      <a class="sec" href="./index.html?modo=escritorio" id="auth-desk">Cambiar a versión escritorio</a>
+    </div>
   </div>
   <footer class="app-footer">Desarrollado por Lucio Cabrera · 2026</footer>
 </section>
@@ -873,6 +909,7 @@ th{color:var(--mut);font-size:12px;font-weight:600}
         </div>
       </div>
       <div class="m-top-actions">
+        <button type="button" class="sec inst-btn" id="minst-btn" hidden style="min-height:36px;padding:6px 10px;font-size:12.5px">Instalar</button>
         <button type="button" class="icon-btn" id="mtheme" aria-label="Cambiar tema">☀</button>
         <a class="icon-btn" href="./index.html?modo=escritorio" id="mdesk" title="Ir a versión escritorio">Escritorio</a>
       </div>
@@ -1209,6 +1246,10 @@ th{color:var(--mut);font-size:12px;font-weight:600}
 </div>
 
 <div id="printarea"></div>
+<div class="offline-bar" id="offline-pill" role="status" aria-live="polite" hidden>
+  <span class="offline-dot" aria-hidden="true"></span>
+  <span>Modo sin conexión · Usando datos en caché</span>
+</div>
 <datalist id="provs"></datalist>
 
 <script>
@@ -1250,6 +1291,43 @@ if($("mtheme")){
   };
 }
 syncThemeUI();
+
+/* PWA Install & Offline Status */
+function syncPwaUI(st){
+  if(!st)return;
+  var canShow=!st.isInstalled&&(st.isInstallable||st.isIOS);
+  ["minst-btn","minst-auth-btn"].forEach(function(id){
+    var b=$(id);
+    if(b)b.hidden=!canShow;
+  });
+  var off=$("offline-pill");
+  if(off)off.hidden=!!st.isOnline;
+}
+async function handlePwaInstall(){
+  if(!window.HSF_PWA)return;
+  var st=window.HSF_PWA.getState();
+  if(st.isInstallable){
+    await window.HSF_PWA.install();
+    return;
+  }
+  if(st.isIOS){
+    openSheet("Instalar en iPhone / iPad",
+      '<p style="margin:0 0 10px;line-height:1.5">1. Tocá el botón <b>Compartir</b> en la barra de Safari.</p>'+
+      '<p style="margin:0 0 16px;line-height:1.5">2. Deslizá y elegí <b>Agregar a inicio</b> para instalar la app.</p>'+
+      '<button type="button" class="pri" id="sh-ios-ok" style="margin:0">Entendido</button>',
+      function(){$("sh-ios-ok").onclick=closeSheet}
+    );
+  }
+}
+["minst-btn","minst-auth-btn"].forEach(function(id){
+  var b=$(id);
+  if(b)b.onclick=handlePwaInstall;
+});
+if(window.HSF_PWA){
+  window.HSF_PWA.subscribe(syncPwaUI);
+}else{
+  window.addEventListener("hsf-pwa-change",function(ev){syncPwaUI(ev.detail)});
+}
 
 /* Desktop preference tracking */
 function markDesktopPref(){try{localStorage.setItem("pos_view","desktop")}catch(e){}}
@@ -1723,11 +1801,15 @@ $("bmore").onclick=function(){
     return '<button type="button" class="menu-item" data-go="'+it[0]+'" aria-selected="'+(CURRENT_VIEW===it[0]?"true":"false")+'"><span>'+it[1]+'</span><span>›</span></button>';
   }).join("");
   var userInfo=ME?'<div class="muted" style="margin-bottom:12px">Sesión: <b>'+esc(ME.nombre)+'</b> · '+esc(ME.rol_nombre)+(ME.googleEmail?'<br>Google: '+esc(ME.googleEmail):'')+'</div>':"";
+  var pwaSt=window.HSF_PWA?window.HSF_PWA.getState():null;
+  var canInst=!!(pwaSt&&!pwaSt.isInstalled&&(pwaSt.isInstallable||pwaSt.isIOS));
+  var instItemHtml=canInst?'<button type="button" class="menu-item" id="sh-inst" style="border-color:var(--acc);color:var(--acctext)"><span>Instalar aplicación</span><span>↓</span></button>':"";
   openSheet("Más opciones",
     userInfo+
     itemsHtml+
     '<div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--line)">'+
-      '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px">'+
+      instItemHtml+
+      '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin:12px 0">'+
         '<span style="font-weight:600;font-size:14px">Tema visual</span>'+
         '<div class="theme-seg" role="group">'+
           '<button type="button" class="theme-opt" data-sh-theme="light" aria-pressed="'+(cur==="light"?"true":"false")+'">☀ Claro</button>'+
@@ -1740,6 +1822,9 @@ $("bmore").onclick=function(){
       '</div>'+
     '</div>',
     function(body){
+      if($("sh-inst")){
+        $("sh-inst").onclick=function(){closeSheet();handlePwaInstall()};
+      }
       body.querySelectorAll("[data-go]").forEach(function(b){
         b.onclick=function(){irA(b.dataset.go)};
       });

@@ -7,6 +7,14 @@
 <meta name="description" content="Sistema de punto de venta, inventario, compras, caja, presupuestos y reportes.">
 <meta property="og:title" content="Hierros San Francisco">
 <meta property="og:description" content="Sistema de punto de venta, inventario, compras, caja, presupuestos y reportes.">
+<meta name="theme-color" content="#A81212">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Hierros SF">
+<link rel="apple-touch-icon" href="./apple-touch-icon.png">
+<link rel="icon" type="image/svg+xml" href="./icon.svg">
+<link rel="icon" type="image/png" sizes="192x192" href="./pwa-192x192.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -554,8 +562,26 @@ pre{
   .sub{display:none}
 }
 @media print{
-  .app-footer,.dlg-bg{display:none}
+  .app-footer,.dlg-bg,.offline-bar,.inst-btn{display:none}
 }
+.inst-btn{border-color:var(--acc);color:var(--acctext);font-weight:600}
+.offline-bar{
+  position:fixed;
+  left:16px;
+  bottom:16px;
+  z-index:95;
+  display:flex;
+  align-items:center;
+  gap:8px;
+  padding:8px 13px;
+  border-radius:8px;
+  background:var(--warnbg);
+  color:var(--warn);
+  border:1px solid var(--warn);
+  box-shadow:var(--shadow-lg);
+  font:600 12.5px/1.2 "Plus Jakarta Sans",system-ui,sans-serif;
+}
+.offline-dot{width:8px;height:8px;border-radius:50%;background:var(--warn);flex-shrink:0}
 </style>
 </head>
 <body>
@@ -607,7 +633,13 @@ pre{
       <button type="button" class="theme-opt" data-theme-set="light" aria-pressed="true">☀ Claro</button>
       <button type="button" class="theme-opt" data-theme-set="dark" aria-pressed="false">☾ Oscuro</button>
     </div>
-    <a class="sec" href="./movil.html?modo=movil">Versión celular</a>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center">
+      <button type="button" class="sec inst-btn" id="inst-auth-btn" hidden>
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        <span>Instalar aplicación</span>
+      </button>
+      <a class="sec" href="./movil.html?modo=movil">Versión celular</a>
+    </div>
   </div>
   <footer class="app-footer">Desarrollado por Lucio Cabrera · 2026</footer>
 </section>
@@ -624,6 +656,10 @@ pre{
       </div>
       <div class="top-actions">
         <span class="sub" id="quien"></span>
+        <button type="button" class="sec inst-btn" id="inst-btn" hidden>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          <span>Instalar app</span>
+        </button>
         <div class="theme-seg" role="group" aria-label="Tema de interfaz">
           <button type="button" class="theme-opt" data-theme-set="light" aria-pressed="true">☀ Claro</button>
           <button type="button" class="theme-opt" data-theme-set="dark" aria-pressed="false">☾ Oscuro</button>
@@ -812,6 +848,11 @@ pre{
   </div>
 </div>
 
+<div class="offline-bar" id="offline-pill" role="status" aria-live="polite" hidden>
+  <span class="offline-dot" aria-hidden="true"></span>
+  <span>Modo sin conexión · Usando datos en caché</span>
+</div>
+
 <datalist id="provs"></datalist>
 <script>
 (function(){
@@ -883,6 +924,44 @@ document.querySelectorAll("[data-theme-set]").forEach(function(b){
   b.onclick=function(){setTheme(b.getAttribute("data-theme-set"))};
 });
 syncThemeUI();
+
+/* PWA Install & Offline Status */
+function syncPwaUI(st){
+  if(!st)return;
+  var canShow=!st.isInstalled&&(st.isInstallable||st.isIOS);
+  ["inst-btn","inst-auth-btn"].forEach(function(id){
+    var b=$(id);
+    if(b)b.hidden=!canShow;
+  });
+  var off=$("offline-pill");
+  if(off)off.hidden=!!st.isOnline;
+}
+async function handlePwaInstall(){
+  if(!window.HSF_PWA)return;
+  var st=window.HSF_PWA.getState();
+  if(st.isInstallable){
+    await window.HSF_PWA.install();
+    return;
+  }
+  if(st.isIOS){
+    $("dlgtit").textContent="Instalar en iPhone / iPad";
+    $("dlgbody").innerHTML='<p style="margin:0 0 8px;line-height:1.5">1. Tocá el botón <b>Compartir</b> en la barra de Safari.</p><p style="margin:0;line-height:1.5">2. Deslizá y elegí <b>Agregar a inicio</b> para instalar Hierros San Francisco.</p>';
+    $("dlgact").innerHTML='<button type="button" class="pri" id="dlgok">Entendido</button>';
+    $("dlgbg").hidden=false;
+    function end(){$("dlgbg").hidden=true;$("dlgbody").innerHTML="";$("dlgact").innerHTML=""}
+    $("dlgok").onclick=end;
+    $("dlgbg").onclick=function(e){if(e.target===$("dlgbg"))end()};
+  }
+}
+["inst-btn","inst-auth-btn"].forEach(function(id){
+  var b=$(id);
+  if(b)b.onclick=handlePwaInstall;
+});
+if(window.HSF_PWA){
+  window.HSF_PWA.subscribe(syncPwaUI);
+}else{
+  window.addEventListener("hsf-pwa-change",function(ev){syncPwaUI(ev.detail)});
+}
 
 /* "Más" dropdown menu */
 var MORE_TABS={hist:1,cli:1,prv:1,resp:1,usr:1,cta:1};
@@ -1447,7 +1526,7 @@ function invFiltrada(){var q=INV.q.toLowerCase();return P.filter(function(p){ret
 function imprimirStock(conteo){var L=invFiltrada();if(!L.length){msg("invmsg","bad","No hay productos para imprimir con este filtro.");return}
 var f=new Date().toLocaleDateString("es-PY"),r=L.map(function(p){return"<tr><td>"+esc(p.nombre)+" "+esc(p.medida)+"</td><td class=n>"+p.stock_actual+"</td>"+(conteo?"<td style='width:90px'></td><td style='width:90px'></td>":"<td class=n>"+p.stock_minimo+"</td><td class=n>"+fmt(p.precio_venta)+"</td>")+"</tr>"}).join("");
 var w=window.open("","_blank");if(!w){msg("invmsg","bad","El navegador bloqueó la ventana de impresión. Permití las ventanas emergentes para este sitio.");return}
-w.document.write("<!doctype html><html><head><meta charset=utf-8><title>"+(conteo?"Hoja de conteo":"Lista de stock")+"</title><style>body{font:13px Arial,sans-serif;margin:16px;color:#000}h1{font-size:18px;margin:0 0 4px}p{margin:0 0 12px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #888;padding:5px 7px;text-align:left}th{background:#eee}.n{text-align:right}tr{page-break-inside:avoid}</style></head><body><h1>"+(conteo?"Hoja de conteo de inventario":"Lista de stock")+"</h1><p>"+f+" · "+L.length+" producto(s)</p><table><tr><th>Producto</th><th class=n>En sistema</th>"+(conteo?"<th>Contado</th><th>Diferencia</th>":"<th class=n>Mínimo</th><th class=n>Precio de venta</th>")+"</tr>"+r+"</table></body></html>");
+w.document.write("<!doctype html><html><head><meta charset=utf-8><title>"+(conteo?"Hoja de conteo":"Lista de stock")+"</title><style>body{font:13px Arial,sans-serif;margin:16px;color:#000}h1{font-size:18px;margin:0 0 4px}p{margin:0 0 12px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #888;padding:5px 7px;text-align:left}th{background:#eee}.n{text-align:right}tr{page-break-inside:avoid}</style><"+"/head><body><h1>"+(conteo?"Hoja de conteo de inventario":"Lista de stock")+"</h1><p>"+f+" · "+L.length+" producto(s)</p><table><tr><th>Producto</th><th class=n>En sistema</th>"+(conteo?"<th>Contado</th><th>Diferencia</th>":"<th class=n>Mínimo</th><th class=n>Precio de venta</th>")+"</tr>"+r+"</table><"+"/body><"+"/html>");
 w.document.close();w.focus();w.print()}
 $("invpl").onclick=function(){imprimirStock(false)};$("invph").onclick=function(){imprimirStock(true)};
 
