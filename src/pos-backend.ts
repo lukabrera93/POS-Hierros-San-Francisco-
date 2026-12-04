@@ -1,15 +1,15 @@
 import {
   collection,
   doc,
-  getDoc,
   getDocs,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
-  updateDoc,
   where,
   writeBatch,
   type DocumentData,
+  type Unsubscribe,
 } from "firebase/firestore";
 import type { User } from "firebase/auth";
 import {
@@ -20,10 +20,6 @@ import {
   signOutGoogleAccount,
   subscribeGoogleAuth,
 } from "./firebase.js";
-import {
-  downloadProductTemplate,
-  parseProductImportFile,
-} from "./excel-browser.js";
 
 class AppError extends Error {
   code: number;
@@ -252,7 +248,188 @@ async function verifyPassword(password: string, stored: string): Promise<boolean
   return expected === parts[2];
 }
 
+// ---------- Reactive In-Memory Store + Live Firestore Sync ----------
+const CORE_COLS = [
+  "appUsers",
+  "productos",
+  "clientes",
+  "proveedores",
+  "compras",
+  "ventas",
+  "presupuestos",
+  "cajas",
+  "movimientosCaja",
+] as const;
+
+interface ColEntry {
+  docs: Map<string, DocumentData & { id: string }>;
+  list: Array<DocumentData & { id: string }>;
+  loaded: boolean;
+  ready: Promise<void>;
+  resolveReady: (() => void) | null;
+  unsub: Unsubscribe | null;
+}
+
+interface WorkspaceStore {
+  uid: string;
+  wsData: DocumentData | null;
+  wsLoaded: boolean;
+  wsReady: Promise<void>;
+  resolveWsReady: (() => void) | null;
+  wsUnsub: Unsubscribe | null;
+  cols: Map<string, ColEntry>;
+  creatingWs: Promise<DocumentData> | null;
+  lastLocalWriteAt: number;
+}
+
+let store: WorkspaceStore | null = null;
+let notifyTimer: ReturnType<typeof setTimeout> | null = null;
+
+function destroyStore(): void {
+  if (!store) return;
+  if (store.wsUnsub) store.wsUnsub();
+  for (const c of store.cols.values()) {
+    if (c.unsub) c.unsub();
+  }
+  store = null;
+}
+
+function scheduleUiSyncNotification(col: string): void {
+  if (typeof window === "undefined") return;
+  if (notifyTimer) clearTimeout(notifyTimer);
+  notifyTimer = setTimeout(() => {
+    notifyTimer = null;
+    window.dispatchEvent(new CustomEvent("hsf-data-changed", { detail: { col } }));
+  }, 80);
+}
+
+function subscribeCollectionInStore(s: WorkspaceStore, colName: string): ColEntry {
+  const existing = s.cols.get(colName);
+  if (existing) return existing;
+
+  let resolveFn: (() => void) | null = null;
+  const ready = new Promise<void>((res) => {
+    resolveFn = res;
+  });
+
+  const entry: ColEntry = {
+    docs: new Map(),
+    list: [],
+    loaded: false,
+    ready,
+    resolveReady: resolveFn,
+    unsub: null,
+  };
+  s.cols.set(colName, entry);
+
+  const q = query(
+    collection(db, "workspaces", s.uid, colName),
+    where("ownerUid", "==", s.uid)
+  );
+
+  entry.unsub = onSnapshot(
+    q,
+    (snap) => {
+      if (store !== s) return;
+      const nextDocs = new Map<string, DocumentData & { id: string }>();
+      const nextList: Array<DocumentData & { id: string }> = [];
+      snap.forEach((d) => {
+        const obj = { id: d.id, ...(d.data() as DocumentData) };
+        nextDocs.set(d.id, obj);
+        nextList.push(obj);
+      });
+      entry.docs = nextDocs;
+      entry.list = nextList;
+      const wasLoaded = entry.loaded;
+      entry.loaded = true;
+      if (entry.resolveReady) {
+        entry.resolveReady();
+        entry.resolveReady = null;
+      }
+      if (wasLoaded && !snap.metadata.hasPendingWrites && Date.now() - s.lastLocalWriteAt > 300) {
+        scheduleUiSyncNotification(colName);
+      }
+    },
+    (err) => {
+      if (entry.resolveReady) {
+        entry.resolveReady();
+        entry.resolveReady = null;
+      }
+      console.warn(`Sync warning on ${colName}:`, err);
+    }
+  );
+
+  return entry;
+}
+
+function initStoreForUid(uid: string): WorkspaceStore {
+  if (store && store.uid === uid) return store;
+  destroyStore();
+
+  let resolveWs: (() => void) | null = null;
+  const wsReady = new Promise<void>((res) => {
+    resolveWs = res;
+  });
+
+  const s: WorkspaceStore = {
+    uid,
+    wsData: null,
+    wsLoaded: false,
+    wsReady,
+    resolveWsReady: resolveWs,
+    wsUnsub: null,
+    cols: new Map(),
+    creatingWs: null,
+    lastLocalWriteAt: 0,
+  };
+  store = s;
+
+  const wsRef = doc(db, "workspaces", uid);
+  s.wsUnsub = onSnapshot(
+    wsRef,
+    (snap) => {
+      if (store !== s) return;
+      s.wsData = snap.exists() ? snap.data() : null;
+      s.wsLoaded = true;
+      if (s.resolveWsReady) {
+        s.resolveWsReady();
+        s.resolveWsReady = null;
+      }
+    },
+    (err) => {
+      if (s.resolveWsReady) {
+        s.resolveWsReady();
+        s.resolveWsReady = null;
+      }
+      console.warn("Workspace sync warning:", err);
+    }
+  );
+
+  // Warm up all operational collections in parallel right away
+  for (const colName of CORE_COLS) {
+    subscribeCollectionInStore(s, colName);
+  }
+
+  return s;
+}
+
+function getActiveStore(uid: string): WorkspaceStore {
+  if (store && store.uid === uid) return store;
+  return initStoreForUid(uid);
+}
+
 // ---------- State & Session ----------
+const SESSION_HINT_KEY = "hsf_session_hint_v1";
+
+function saveSessionHint(hint: Record<string, unknown> | null): void {
+  try {
+    if (hint) localStorage.setItem(SESSION_HINT_KEY, JSON.stringify(hint));
+    else localStorage.removeItem(SESSION_HINT_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 let currentGoogleUser: User | null = null;
 let googleReadyResolve: (() => void) | null = null;
 const googleReadyPromise = new Promise<void>((resolve) => {
@@ -260,12 +437,21 @@ const googleReadyPromise = new Promise<void>((resolve) => {
 });
 
 subscribeGoogleAuth((u) => {
+  const prevUid = currentGoogleUser?.uid || null;
   currentGoogleUser = u;
+  if (u && u.emailVerified) {
+    getActiveStore(u.uid);
+  } else {
+    destroyStore();
+    saveSessionHint(null);
+  }
   if (googleReadyResolve) {
     googleReadyResolve();
     googleReadyResolve = null;
   }
-  window.dispatchEvent(new CustomEvent("hsf-auth-changed", { detail: { user: u } }));
+  if (prevUid !== (u?.uid || null)) {
+    window.dispatchEvent(new CustomEvent("hsf-auth-changed", { detail: { user: u } }));
+  }
 });
 
 function sessionKey(uid: string): string {
@@ -283,7 +469,10 @@ function getSavedAppUserId(uid: string): string | null {
 function setSavedAppUserId(uid: string, userId: string | null): void {
   try {
     if (userId) localStorage.setItem(sessionKey(uid), userId);
-    else localStorage.removeItem(sessionKey(uid));
+    else {
+      localStorage.removeItem(sessionKey(uid));
+      saveSessionHint(null);
+    }
   } catch {
     // ignore storage restriction
   }
@@ -309,6 +498,18 @@ async function listCol<T extends DocumentData>(
   uid: string,
   colName: string
 ): Promise<Array<T & { id: string }>> {
+  const s = getActiveStore(uid);
+  const entry = subscribeCollectionInStore(s, colName);
+  if (!entry.loaded) {
+    await entry.ready;
+  }
+  return entry.list as Array<T & { id: string }>;
+}
+
+async function listColFresh<T extends DocumentData>(
+  uid: string,
+  colName: string
+): Promise<Array<T & { id: string }>> {
   const path = wsPath(uid, colName);
   try {
     const q = query(
@@ -322,25 +523,47 @@ async function listCol<T extends DocumentData>(
   }
 }
 
+function getDocFromStore(
+  uid: string,
+  colName: string,
+  id: string
+): (DocumentData & { id: string }) | undefined {
+  const s = getActiveStore(uid);
+  const entry = s.cols.get(colName);
+  return entry?.docs.get(id);
+}
+
 async function ensureWorkspace(uid: string): Promise<DocumentData> {
+  const s = getActiveStore(uid);
+  if (!s.wsLoaded) {
+    await s.wsReady;
+  }
+  if (s.wsData) return s.wsData;
+  if (s.creatingWs) return s.creatingWs;
+
   const path = wsPath(uid);
   const ref = doc(db, "workspaces", uid);
-  try {
-    const snap = await getDoc(ref);
-    if (snap.exists()) return snap.data();
-    const initial = {
-      ownerUid: uid,
-      negocioNombre: "Hierros San Francisco",
-      nextVentaNumero: 1,
-      nextPresupuestoNumero: 1,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-    await setDoc(ref, initial);
-    return { ...initial, nextVentaNumero: 1, nextPresupuestoNumero: 1 };
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, path);
-  }
+  const initial = {
+    ownerUid: uid,
+    negocioNombre: "Hierros San Francisco",
+    nextVentaNumero: 1,
+    nextPresupuestoNumero: 1,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  s.wsData = { ...initial, createdAt: new Date(), updatedAt: new Date() };
+  s.creatingWs = (async () => {
+    try {
+      await setDoc(ref, initial);
+      return s.wsData!;
+    } catch (err) {
+      s.wsData = null;
+      handleFirestoreError(err, OperationType.WRITE, path);
+    } finally {
+      s.creatingWs = null;
+    }
+  })();
+  return s.creatingWs;
 }
 
 type BatchOp =
@@ -348,20 +571,90 @@ type BatchOp =
   | { type: "update"; ref: ReturnType<typeof doc>; data: Record<string, unknown> }
   | { type: "delete"; ref: ReturnType<typeof doc> };
 
-async function commitOps(ops: BatchOp[], pathHint: string): Promise<void> {
-  try {
-    for (let i = 0; i < ops.length; i += 400) {
-      const chunk = ops.slice(i, i + 400);
-      const batch = writeBatch(db);
-      for (const op of chunk) {
-        if (op.type === "set") batch.set(op.ref, op.data);
-        else if (op.type === "update") batch.update(op.ref, op.data);
-        else batch.delete(op.ref);
-      }
-      await batch.commit();
+function sanitizeLocalData(data: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(data)) {
+    if (k === "createdAt" || k === "updatedAt") {
+      out[k] = new Date();
+    } else {
+      out[k] = v;
     }
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, pathHint);
+  }
+  return out;
+}
+
+function applyOpsToStore(s: WorkspaceStore, ops: BatchOp[]): void {
+  s.lastLocalWriteAt = Date.now();
+  for (const op of ops) {
+    const parts = op.ref.path.split("/");
+    if (parts.length === 2 && parts[0] === "workspaces" && parts[1] === s.uid) {
+      if (op.type === "set") {
+        s.wsData = sanitizeLocalData(op.data);
+      } else if (op.type === "update" && s.wsData) {
+        s.wsData = { ...s.wsData, ...sanitizeLocalData(op.data) };
+      }
+      continue;
+    }
+    if (parts.length === 4 && parts[0] === "workspaces" && parts[1] === s.uid) {
+      const colName = parts[2];
+      const docId = parts[3];
+      const entry = s.cols.get(colName);
+      if (!entry) continue;
+      if (op.type === "set") {
+        const clean = { id: docId, ...sanitizeLocalData(op.data) };
+        entry.docs.set(docId, clean);
+      } else if (op.type === "update") {
+        const prev = entry.docs.get(docId);
+        if (prev) {
+          entry.docs.set(docId, { ...prev, ...sanitizeLocalData(op.data), id: docId });
+        }
+      } else {
+        entry.docs.delete(docId);
+      }
+      entry.list = Array.from(entry.docs.values());
+    }
+  }
+}
+
+async function commitOps(
+  ops: BatchOp[],
+  pathHint: string,
+  options?: { waitForServer?: boolean }
+): Promise<void> {
+  const uid = currentGoogleUser?.uid;
+  if (uid && store && store.uid === uid) {
+    applyOpsToStore(store, ops);
+  }
+
+  const runCommit = async () => {
+    try {
+      for (let i = 0; i < ops.length; i += 400) {
+        const chunk = ops.slice(i, i + 400);
+        const batch = writeBatch(db);
+        for (const op of chunk) {
+          if (op.type === "set") batch.set(op.ref, op.data);
+          else if (op.type === "update") batch.update(op.ref, op.data);
+          else batch.delete(op.ref);
+        }
+        await batch.commit();
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, pathHint);
+    }
+  };
+
+  const commitPromise = runCommit();
+  const isOnline = typeof navigator === "undefined" || navigator.onLine !== false;
+
+  if (options?.waitForServer && isOnline) {
+    await commitPromise;
+  } else {
+    commitPromise.catch((err) => {
+      console.error("Background Firestore sync error:", err);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("hsf-sync-error", { detail: { message: err instanceof Error ? err.message : String(err) } }));
+      }
+    });
   }
 }
 
@@ -387,6 +680,7 @@ async function requireAppSession(perm?: string): Promise<{
     ? users.find((u) => u.id === savedId && u.activo)
     : undefined;
   if (!active) {
+    saveSessionHint(null);
     throw new AppError("Iniciá sesión para continuar.", 401);
   }
   if (perm && !permisosDe(active.rol).has(perm)) {
@@ -546,18 +840,22 @@ const BACKUP_SUBCOLS = [
 ] as const;
 
 async function exportFullWorkspaceBackup(uid: string) {
-  const wsSnap = await getDoc(doc(db, "workspaces", uid));
-  const wsData = wsSnap.exists() ? wsSnap.data() : {};
-  const collections: Record<string, Array<Record<string, unknown>>> = {};
-  for (const c of BACKUP_SUBCOLS) {
-    const rows = await listCol<DocumentData>(uid, c);
-    collections[c] = rows.map((r) => {
-      const copy: Record<string, unknown> = { ...r };
-      delete copy.createdAt;
-      delete copy.updatedAt;
-      return copy;
-    });
-  }
+  const wsData = await ensureWorkspace(uid);
+  const entries = await Promise.all(
+    BACKUP_SUBCOLS.map(async (c) => {
+      const rows = await listColFresh<DocumentData>(uid, c);
+      return [
+        c,
+        rows.map((r) => {
+          const copy: Record<string, unknown> = { ...r };
+          delete copy.createdAt;
+          delete copy.updatedAt;
+          return copy;
+        }),
+      ] as const;
+    })
+  );
+  const collections: Record<string, Array<Record<string, unknown>>> = Object.fromEntries(entries);
   return {
     app: "Hierros San Francisco",
     version: 1,
@@ -588,17 +886,20 @@ export async function posApi(
   // ---- AUTH & ME ----
   if (pathOnly === "/me" && m === "GET") {
     if (!currentGoogleUser) {
+      saveSessionHint(null);
       return { logged: false, googleLinked: false, setup: false };
     }
     const uid = currentGoogleUser.uid;
-    await ensureWorkspace(uid);
-    const users = await listCol<AppUserDoc>(uid, "appUsers");
+    const [, users] = await Promise.all([
+      ensureWorkspace(uid),
+      listCol<AppUserDoc>(uid, "appUsers"),
+    ]);
     const savedId = getSavedAppUserId(uid);
     const active = savedId
       ? users.find((u) => u.id === savedId && u.activo)
       : undefined;
     if (active) {
-      return {
+      const meObj = {
         logged: true,
         googleLinked: true,
         googleEmail: currentGoogleUser.email || "",
@@ -611,7 +912,10 @@ export async function posApi(
         rol_nombre: ROLES[active.rol] ?? active.rol,
         permisos: Array.from(permisosDe(active.rol)).sort(),
       };
+      saveSessionHint(meObj);
+      return meObj;
     }
+    saveSessionHint(null);
     return {
       logged: false,
       googleLinked: true,
@@ -625,8 +929,10 @@ export async function posApi(
   if (pathOnly === "/setup" && m === "POST") {
     const g = requireGoogleUser();
     const uid = g.uid;
-    await ensureWorkspace(uid);
-    const existing = await listCol<AppUserDoc>(uid, "appUsers");
+    const [, existing] = await Promise.all([
+      ensureWorkspace(uid),
+      listCol<AppUserDoc>(uid, "appUsers"),
+    ]);
     if (existing.length > 0) {
       throw new AppError("El sistema ya fue configurado.", 403);
     }
@@ -681,7 +987,153 @@ export async function posApi(
 
   if (pathOnly === "/logout" && m === "POST") {
     if (currentGoogleUser) setSavedAppUserId(currentGoogleUser.uid, null);
+    saveSessionHint(null);
     return { ok: true };
+  }
+
+  // ---- BOOTSTRAP (Single fast in-memory bundle) ----
+  if (pathOnly === "/bootstrap" && m === "GET") {
+    const { uid, user } = await requireAppSession();
+    const perms = permisosDe(user.rol);
+    const verCostos = perms.has("ver_costos");
+
+    const tasks: Array<Promise<void>> = [
+      listCol(uid, "productos").then(() => undefined),
+    ];
+    if (perms.has("clientes")) tasks.push(listCol(uid, "clientes").then(() => undefined), listCol(uid, "ventas").then(() => undefined));
+    if (perms.has("proveedores")) tasks.push(listCol(uid, "proveedores").then(() => undefined), listCol(uid, "compras").then(() => undefined));
+    if (perms.has("compras")) tasks.push(listCol(uid, "compras").then(() => undefined));
+    if (perms.has("presupuestos")) tasks.push(listCol(uid, "presupuestos").then(() => undefined));
+    if (perms.has("caja")) tasks.push(listCol(uid, "cajas").then(() => undefined), listCol(uid, "movimientosCaja").then(() => undefined));
+    await Promise.all(tasks);
+
+    const productos = (await listCol(uid, "productos"))
+      .filter((p) => p.activo)
+      .sort((a, b) =>
+        `${a.nombre} ${a.medida || ""}`.localeCompare(`${b.nombre} ${b.medida || ""}`)
+      )
+      .map((p) => mapProductoOut(p, verCostos));
+
+    let clientes: unknown[] = [];
+    if (perms.has("clientes")) {
+      const clis = (await listCol(uid, "clientes"))
+        .filter((c) => c.activo)
+        .sort((a, b) => String(a.nombre).localeCompare(String(b.nombre)));
+      const ventas = await listCol(uid, "ventas");
+      const totals = new Map<string, number>();
+      for (const v of ventas) {
+        if (v.estado === "completada" && v.clienteId) {
+          totals.set(v.clienteId, (totals.get(v.clienteId) || 0) + Number(v.total || 0));
+        }
+      }
+      clientes = clis.map((c) => ({
+        id: c.id,
+        nombre: c.nombre,
+        ruc_ci: c.rucCi || "",
+        telefono: c.telefono || "",
+        direccion: c.direccion || "",
+        notas: c.notas || "",
+        total: totals.get(c.id) || 0,
+      }));
+    }
+
+    let proveedores: unknown[] = [];
+    if (perms.has("proveedores")) {
+      const prvs = (await listCol(uid, "proveedores"))
+        .filter((p) => p.activo)
+        .sort((a, b) => String(a.nombre).localeCompare(String(b.nombre)));
+      const comprasAll = await listCol(uid, "compras");
+      const totals = new Map<string, number>();
+      for (const c of comprasAll) {
+        if (c.proveedorId) {
+          totals.set(c.proveedorId, (totals.get(c.proveedorId) || 0) + Number(c.total || 0));
+        }
+      }
+      proveedores = prvs.map((p) => ({
+        id: p.id,
+        nombre: p.nombre,
+        ruc: p.ruc || "",
+        telefono: p.telefono || "",
+        ciudad: p.ciudad || "",
+        contacto: p.contacto || "",
+        notas: p.notas || "",
+        total: totals.get(p.id) || 0,
+      }));
+    }
+
+    let compras: unknown[] = [];
+    if (perms.has("compras")) {
+      const list = (await listCol(uid, "compras"))
+        .sort((a, b) => String(b.fechaHora).localeCompare(String(a.fechaHora)))
+        .slice(0, 60);
+      for (const c of list) {
+        for (const it of (c.items as Array<Record<string, unknown>>) || []) {
+          compras.push({
+            id: c.id,
+            fecha_hora: c.fechaHora,
+            proveedor: c.proveedorNombre || "",
+            nro_comprobante: c.nroComprobante || "",
+            lugar_compra: c.lugarCompra || "",
+            producto: it.nombre_producto || "",
+            cantidad: it.cantidad || 0,
+            costo_unitario: it.costo_unitario || 0,
+            total: c.total,
+            estado: c.estado,
+          });
+        }
+      }
+    }
+
+    let presupuestos: unknown[] = [];
+    if (perms.has("presupuestos")) {
+      const hoy = hoyLocal();
+      presupuestos = (await listCol(uid, "presupuestos"))
+        .sort((a, b) => Number(b.numero) - Number(a.numero))
+        .map((p) => ({
+          id: p.id,
+          numero: p.numero,
+          fecha_hora: p.fechaHora,
+          valido_hasta: p.validoHasta,
+          cliente: p.cliente || "",
+          observaciones: p.observaciones || "",
+          total: p.total,
+          estado: p.estado === "pendiente" && String(p.validoHasta) < hoy ? "vencido" : String(p.estado),
+          items: p.items || [],
+        }));
+    }
+
+    let caja: Record<string, unknown> = { abierta: false, historial: [], movimientos: [] };
+    if (perms.has("caja")) {
+      const cajas = await listCol(uid, "cajas");
+      const movs = await listCol(uid, "movimientosCaja");
+      const ab = cajas.find((c) => c.estado === "abierta");
+      const historial = cajas
+        .filter((c) => c.estado === "cerrada")
+        .sort((a, b) => String(b.abiertaEn).localeCompare(String(a.abiertaEn)))
+        .slice(0, 15)
+        .map((c) => ({
+          id: c.id,
+          abierta_en: c.abiertaEn,
+          cerrada_en: c.cerradaEn,
+          efectivo_esperado: c.efectivoEsperado,
+          efectivo_contado: c.efectivoContado,
+          diferencia: c.diferencia,
+        }));
+      if (ab) {
+        caja = {
+          abierta: true,
+          id: ab.id,
+          abierta_en: ab.abiertaEn,
+          monto_inicial: ab.montoInicial,
+          ...resumenCaja(ab, movs),
+          historial,
+        };
+      } else {
+        caja = { abierta: false, historial, movimientos: [] };
+      }
+    }
+
+    return { productos, clientes, proveedores, compras, presupuestos, caja };
   }
 
   // ---- PRODUCTOS ----
@@ -757,10 +1209,9 @@ export async function posApi(
   if (prodMatch && m === "PUT") {
     const pid = prodMatch[1];
     const { uid, user } = await requireAppSession("gestionar_productos");
-    const ref = doc(db, "workspaces", uid, "productos", pid);
-    const snap = await getDoc(ref);
-    if (!snap.exists()) throw new AppError("Producto no encontrado.", 404);
-    const p = snap.data();
+    await listCol(uid, "productos");
+    const p = getDocFromStore(uid, "productos", pid);
+    if (!p) throw new AppError("Producto no encontrado.", 404);
     const costo = entero(d.costo, "El costo");
     const porcentaje = porcentajeVal(d.porcentaje);
     const precio = redondear100(costo * (1 + porcentaje / 100));
@@ -769,7 +1220,7 @@ export async function posApi(
       [
         {
           type: "update",
-          ref,
+          ref: doc(db, "workspaces", uid, "productos", pid),
           data: {
             costoVigente: costo,
             porcentajeGanancia: porcentaje,
@@ -804,12 +1255,18 @@ export async function posApi(
   if (prodMinMatch && m === "PUT") {
     const pid = prodMinMatch[1];
     const { uid } = await requireAppSession("ajustar_stock");
-    const ref = doc(db, "workspaces", uid, "productos", pid);
-    const snap = await getDoc(ref);
-    if (!snap.exists()) throw new AppError("Producto no encontrado.", 404);
+    await listCol(uid, "productos");
+    const p = getDocFromStore(uid, "productos", pid);
+    if (!p) throw new AppError("Producto no encontrado.", 404);
     const stockMin = entero(d.stock_minimo, "El stock mínimo");
     await commitOps(
-      [{ type: "update", ref, data: { stockMinimo: stockMin, updatedAt: serverTimestamp() } }],
+      [
+        {
+          type: "update",
+          ref: doc(db, "workspaces", uid, "productos", pid),
+          data: { stockMinimo: stockMin, updatedAt: serverTimestamp() },
+        },
+      ],
       wsPath(uid, "productos", pid)
     );
     return { ok: true };
@@ -912,10 +1369,9 @@ export async function posApi(
     if (!motivoBase) throw new AppError("Elegí el motivo del ajuste.");
     const motivo = (motivoBase + (nota ? `: ${nota}` : "")).slice(0, 300);
     const nuevo = entero(d.nuevo_stock, "El stock nuevo", 0);
-    const ref = doc(db, "workspaces", uid, "productos", pid);
-    const snap = await getDoc(ref);
-    if (!snap.exists()) throw new AppError("Producto no encontrado.", 404);
-    const p = snap.data();
+    await listCol(uid, "productos");
+    const p = getDocFromStore(uid, "productos", pid);
+    if (!p) throw new AppError("Producto no encontrado.", 404);
     const actual = Number(p.stockActual || 0);
     const delta = nuevo - actual;
     if (delta === 0) {
@@ -928,7 +1384,7 @@ export async function posApi(
       [
         {
           type: "update",
-          ref,
+          ref: doc(db, "workspaces", uid, "productos", pid),
           data: { stockActual: nuevo, updatedAt: serverTimestamp() },
         },
         {
@@ -1019,10 +1475,13 @@ export async function posApi(
   // ---- CLIENTES & PROVEEDORES ----
   if (pathOnly === "/clientes" && m === "GET") {
     const { uid } = await requireAppSession("clientes");
-    const clis = (await listCol(uid, "clientes"))
+    const [clisRaw, ventas] = await Promise.all([
+      listCol(uid, "clientes"),
+      listCol(uid, "ventas"),
+    ]);
+    const clis = clisRaw
       .filter((c) => c.activo)
       .sort((a, b) => String(a.nombre).localeCompare(String(b.nombre)));
-    const ventas = await listCol(uid, "ventas");
     const totals = new Map<string, number>();
     for (const v of ventas) {
       if (v.estado === "completada" && v.clienteId) {
@@ -1073,9 +1532,9 @@ export async function posApi(
   if (cliMatch && m === "PUT") {
     const cid = cliMatch[1];
     const { uid } = await requireAppSession("clientes");
-    const ref = doc(db, "workspaces", uid, "clientes", cid);
-    const snap = await getDoc(ref);
-    if (!snap.exists()) throw new AppError("Cliente no encontrado.", 404);
+    await listCol(uid, "clientes");
+    const existing = getDocFromStore(uid, "clientes", cid);
+    if (!existing) throw new AppError("Cliente no encontrado.", 404);
     const patch: Record<string, unknown> = { updatedAt: serverTimestamp() };
     if (d.activo === false) {
       patch.activo = false;
@@ -1088,7 +1547,10 @@ export async function posApi(
       patch.direccion = txt(d, "direccion", 200);
       patch.notas = txt(d, "notas", 500);
     }
-    await commitOps([{ type: "update", ref, data: patch }], wsPath(uid, "clientes", cid));
+    await commitOps(
+      [{ type: "update", ref: doc(db, "workspaces", uid, "clientes", cid), data: patch }],
+      wsPath(uid, "clientes", cid)
+    );
     return { ok: true };
   }
 
@@ -1110,10 +1572,13 @@ export async function posApi(
 
   if (pathOnly === "/proveedores" && m === "GET") {
     const { uid } = await requireAppSession("proveedores");
-    const prvs = (await listCol(uid, "proveedores"))
+    const [prvsRaw, compras] = await Promise.all([
+      listCol(uid, "proveedores"),
+      listCol(uid, "compras"),
+    ]);
+    const prvs = prvsRaw
       .filter((p) => p.activo)
       .sort((a, b) => String(a.nombre).localeCompare(String(b.nombre)));
-    const compras = await listCol(uid, "compras");
     const totals = new Map<string, number>();
     for (const c of compras) {
       if (c.proveedorId) {
@@ -1166,9 +1631,9 @@ export async function posApi(
   if (prvMatch && m === "PUT") {
     const pid = prvMatch[1];
     const { uid } = await requireAppSession("proveedores");
-    const ref = doc(db, "workspaces", uid, "proveedores", pid);
-    const snap = await getDoc(ref);
-    if (!snap.exists()) throw new AppError("Proveedor no encontrado.", 404);
+    await listCol(uid, "proveedores");
+    const existing = getDocFromStore(uid, "proveedores", pid);
+    if (!existing) throw new AppError("Proveedor no encontrado.", 404);
     const patch: Record<string, unknown> = { updatedAt: serverTimestamp() };
     if (d.activo === false) {
       patch.activo = false;
@@ -1182,7 +1647,10 @@ export async function posApi(
       patch.contacto = txt(d, "contacto", 100);
       patch.notas = txt(d, "notas", 500);
     }
-    await commitOps([{ type: "update", ref, data: patch }], wsPath(uid, "proveedores", pid));
+    await commitOps(
+      [{ type: "update", ref: doc(db, "workspaces", uid, "proveedores", pid), data: patch }],
+      wsPath(uid, "proveedores", pid)
+    );
     return { ok: true };
   }
 
@@ -1463,11 +1931,11 @@ export async function posApi(
   if (ventaGetMatch && m === "GET") {
     const vid = ventaGetMatch[1];
     const { uid } = await requireAppSession("vender");
-    const snap = await getDoc(doc(db, "workspaces", uid, "ventas", vid));
-    if (!snap.exists()) throw new AppError("Venta no encontrada.", 404);
-    const v = snap.data();
+    await listCol(uid, "ventas");
+    const v = getDocFromStore(uid, "ventas", vid);
+    if (!v) throw new AppError("Venta no encontrada.", 404);
     return {
-      id: snap.id,
+      id: v.id,
       numero: v.numero,
       estado: v.estado,
       ticket: formatTicket({
@@ -1685,12 +2153,12 @@ export async function posApi(
     }
 
     if (presupuestoId) {
-      const pRef = doc(db, "workspaces", uid, "presupuestos", presupuestoId);
-      const pSnap = await getDoc(pRef);
-      if (pSnap.exists() && pSnap.data().estado === "pendiente") {
+      await listCol(uid, "presupuestos");
+      const pr = getDocFromStore(uid, "presupuestos", presupuestoId);
+      if (pr && pr.estado === "pendiente") {
         ops.push({
           type: "update",
-          ref: pRef,
+          ref: doc(db, "workspaces", uid, "presupuestos", presupuestoId),
           data: {
             estado: "convertido",
             ventaId,
@@ -1724,17 +2192,17 @@ export async function posApi(
     const { uid, user } = await requireAppSession("anular_venta");
     const motivo = txt(d, "motivo", 300);
     if (!motivo) throw new AppError("Escribí el motivo de la anulación.");
-    const vRef = doc(db, "workspaces", uid, "ventas", vid);
-    const vSnap = await getDoc(vRef);
-    if (!vSnap.exists()) throw new AppError("Venta no encontrada.", 404);
-    const v = vSnap.data();
-    if (v.estado === "anulada") throw new AppError("Esta venta ya está anulada.");
 
-    const [allProds, allCajas, allMovCaja] = await Promise.all([
+    const [allVentas, allProds, allCajas, allMovCaja] = await Promise.all([
+      listCol(uid, "ventas"),
       listCol(uid, "productos"),
       listCol(uid, "cajas"),
       listCol(uid, "movimientosCaja"),
     ]);
+    const v = allVentas.find((x) => x.id === vid);
+    if (!v) throw new AppError("Venta no encontrada.", 404);
+    if (v.estado === "anulada") throw new AppError("Esta venta ya está anulada.");
+
     const cajaAbierta = allCajas.find((c) => c.estado === "abierta");
     const devEfectivo = Math.max(0, Number(v.total || 0) - Number(v.pagoTransferencia || 0));
     if (devEfectivo > 0) {
@@ -1751,7 +2219,7 @@ export async function posApi(
     const ops: BatchOp[] = [
       {
         type: "update",
-        ref: vRef,
+        ref: doc(db, "workspaces", uid, "ventas", vid),
         data: {
           estado: "anulada",
           anuladaEn: nowStr,
@@ -1866,12 +2334,12 @@ export async function posApi(
   if (prGetMatch && m === "GET") {
     const prid = prGetMatch[1];
     const { uid } = await requireAppSession("presupuestos");
-    const [snap, allProds] = await Promise.all([
-      getDoc(doc(db, "workspaces", uid, "presupuestos", prid)),
+    const [allPrs, allProds] = await Promise.all([
+      listCol(uid, "presupuestos"),
       listCol(uid, "productos"),
     ]);
-    if (!snap.exists()) throw new AppError("Presupuesto no encontrado.", 404);
-    const pr = snap.data();
+    const pr = allPrs.find((x) => x.id === prid);
+    if (!pr) throw new AppError("Presupuesto no encontrado.", 404);
     const prodMap = new Map(allProds.map((p) => [p.id, p]));
     const items = ((pr.items as Array<Record<string, unknown>>) || []).map((it) => {
       const p = prodMap.get(String(it.producto_id || ""));
@@ -1901,7 +2369,7 @@ export async function posApi(
     if (pr.observaciones) lines.push(`Obs.: ${pr.observaciones}`);
     lines.push("Documento no válido como factura.");
     return {
-      id: snap.id,
+      id: pr.id,
       numero: pr.numero,
       fecha_hora: pr.fechaHora,
       valido_hasta: pr.validoHasta,
@@ -1998,14 +2466,14 @@ export async function posApi(
   if (prRechMatch && m === "POST") {
     const prid = prRechMatch[1];
     const { uid } = await requireAppSession("presupuestos");
-    const ref = doc(db, "workspaces", uid, "presupuestos", prid);
-    const snap = await getDoc(ref);
-    if (!snap.exists()) throw new AppError("Presupuesto no encontrado.", 404);
+    await listCol(uid, "presupuestos");
+    const pr = getDocFromStore(uid, "presupuestos", prid);
+    if (!pr) throw new AppError("Presupuesto no encontrado.", 404);
     await commitOps(
       [
         {
           type: "update",
-          ref,
+          ref: doc(db, "workspaces", uid, "presupuestos", prid),
           data: { estado: "rechazado", updatedAt: serverTimestamp() },
         },
       ],
@@ -2018,10 +2486,12 @@ export async function posApi(
   if (prCargarMatch && m === "POST") {
     const prid = prCargarMatch[1];
     const { uid } = await requireAppSession("vender");
-    const snap = await getDoc(doc(db, "workspaces", uid, "presupuestos", prid));
-    if (!snap.exists()) throw new AppError("Presupuesto no encontrado.", 404);
-    const pr = snap.data();
-    const allProds = await listCol(uid, "productos");
+    const [allPrs, allProds] = await Promise.all([
+      listCol(uid, "presupuestos"),
+      listCol(uid, "productos"),
+    ]);
+    const pr = allPrs.find((x) => x.id === prid);
+    if (!pr) throw new AppError("Presupuesto no encontrado.", 404);
     const prodMap = new Map(allProds.map((p) => [p.id, p]));
     const avisos: string[] = [];
     const items: Array<{
@@ -2544,14 +3014,19 @@ export async function posApi(
     );
 
     const deleteOps: BatchOp[] = [];
-    for (const colName of BACKUP_SUBCOLS) {
-      const existing = await listCol(uid, colName);
-      for (const r of existing) {
+    const existingAll = await Promise.all(
+      BACKUP_SUBCOLS.map(async (colName) => ({
+        colName,
+        rows: await listColFresh(uid, colName),
+      }))
+    );
+    for (const { colName, rows } of existingAll) {
+      for (const r of rows) {
         deleteOps.push({ type: "delete", ref: doc(db, "workspaces", uid, colName, r.id) });
       }
     }
     if (deleteOps.length) {
-      await commitOps(deleteOps, wsPath(uid));
+      await commitOps(deleteOps, wsPath(uid), { waitForServer: true });
     }
 
     const restoreOps: BatchOp[] = [];
@@ -2591,7 +3066,7 @@ export async function posApi(
       }
     }
 
-    await commitOps(restoreOps, wsPath(uid));
+    await commitOps(restoreOps, wsPath(uid), { waitForServer: true });
     setSavedAppUserId(uid, null);
     return { ok: true };
   }
@@ -2610,7 +3085,23 @@ declare global {
         file: File,
         defaultPct: number,
         existingKeys: Set<string>
-      ) => ReturnType<typeof parseProductImportFile>;
+      ) => Promise<{
+        listos: Array<{
+          fila: number;
+          nombre: string;
+          medida: string;
+          costo: number;
+          porcentaje: number;
+          precio: number;
+          stock: number;
+          stock_minimo: number;
+        }>;
+        existentes: Array<{ fila: number; nombre: string; medida: string }>;
+        errores: Array<{ fila: number; nombre: string; error: string }>;
+        total_listos: number;
+        total_existentes: number;
+        total_errores: number;
+      }>;
       ahoraLocal: () => string;
       hoyLocal: () => string;
     };
@@ -2623,10 +3114,17 @@ export function mountPosBridge(): void {
     linkGoogle: signInWithGoogleAccount,
     unlinkGoogle: async () => {
       if (currentGoogleUser) setSavedAppUserId(currentGoogleUser.uid, null);
+      saveSessionHint(null);
       await signOutGoogleAccount();
     },
-    downloadTemplate: downloadProductTemplate,
-    reviewExcelImport: parseProductImportFile,
+    downloadTemplate: async () => {
+      const mod = await import("./excel-browser.js");
+      return mod.downloadProductTemplate();
+    },
+    reviewExcelImport: async (file, defaultPct, existingKeys) => {
+      const mod = await import("./excel-browser.js");
+      return mod.parseProductImportFile(file, defaultPct, existingKeys);
+    },
     ahoraLocal,
     hoyLocal,
   };

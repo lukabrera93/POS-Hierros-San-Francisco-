@@ -22,6 +22,17 @@ export default defineConfig({
         main: path.resolve(__dirname, "client/index.html"),
         movil: path.resolve(__dirname, "client/movil.html"),
       },
+      output: {
+        manualChunks(id) {
+          if (id.includes("node_modules/firebase") || id.includes("node_modules/@firebase")) {
+            return "firebase";
+          }
+          if (id.includes("node_modules/exceljs")) {
+            return "excel";
+          }
+          return undefined;
+        },
+      },
     },
   },
 });

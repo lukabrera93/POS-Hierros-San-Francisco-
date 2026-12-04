@@ -940,14 +940,29 @@ function mostrarAuth(esSetup,googleInfo){
   msg("amsg","","");
 }
 
+var CURRENT_VIEW="prod",DIRTY={};
+function flushTab(v){
+  if(!DIRTY[v])return;
+  DIRTY[v]=false;
+  if(v==="prod")renderP();
+  else if(v==="inv")renderInv();
+  else if(v==="comp")renderC();
+  else if(v==="vent")renderV();
+  else if(v==="pres")renderPR();
+  else if(v==="caja")renderCaja();
+  else if(v==="cli")CLI.render();
+  else if(v==="prv")PRV.render();
+}
+
 var ME=null,TABPERM={comp:"compras",vent:"vender",hist:"vender",pres:"presupuestos",cli:"clientes",prv:"proveedores",caja:"caja",rep:"ver_reportes",resp:"respaldos",usr:"usuarios"};
 function can(p){return !!ME&&ME.permisos.indexOf(p)>-1}
-function aplicarPermisos(){
+function aplicarPermisos(keepTab){
   document.querySelectorAll(".tab").forEach(function(b){var p=TABPERM[b.dataset.v];b.hidden=!!p&&!can(p)});
   var anyMore=false;
   if($("moremenu")){$("moremenu").querySelectorAll(".tab").forEach(function(b){if(!b.hidden)anyMore=true});$("morewrap").hidden=!anyMore}
   var g=can("gestionar_productos");$("pnew").hidden=!g;$("impcard").hidden=!g;$("prod").querySelector(".grid").style.gridTemplateColumns=g?"":"1fr";
-  $("invc").parentNode.hidden=!can("ajustar_stock");irA("prod");
+  $("invc").parentNode.hidden=!can("ajustar_stock");
+  if(!keepTab)irA("prod");
 }
 
 function renderMiCuenta(){
@@ -974,25 +989,43 @@ function renderMiCuenta(){
   };
 }
 
+function applyMeShell(m,keepTab){
+  ME=m;
+  $("auth-loading").hidden=true;
+  $("auth").hidden=true;
+  $("app").hidden=false;
+  $("quien").textContent=m.nombre+" · "+m.rol_nombre;
+  renderMiCuenta();
+  aplicarPermisos(keepTab);
+}
+
+var bootHintUsed=false;
+try{
+  var rawHint=localStorage.getItem("hsf_session_hint_v1");
+  if(rawHint){
+    var parsedHint=JSON.parse(rawHint);
+    if(parsedHint&&parsedHint.logged&&Array.isArray(parsedHint.permisos)){
+      applyMeShell(parsedHint,false);
+      bootHintUsed=true;
+    }
+  }
+}catch(e){}
+
 async function iniciar(){
   try{
     var m=await api("/me");
     if(!m.googleLinked){
-      ME=null;
+      ME=null;bootHintUsed=false;
       mostrarGoogleAuth();
       return;
     }
     if(m.logged){
-      ME=m;
-      $("auth-loading").hidden=true;
-      $("auth").hidden=true;
-      $("app").hidden=false;
-      $("quien").textContent=m.nombre+" · "+m.rol_nombre;
-      renderMiCuenta();
-      aplicarPermisos();
+      var sameUser=bootHintUsed&&ME&&ME.id===m.id;
+      bootHintUsed=false;
+      applyMeShell(m,sameUser);
       await cargar();
     }else{
-      ME=null;
+      ME=null;bootHintUsed=false;
       mostrarAuth(m.setup,m);
     }
   }catch(e){
@@ -1033,13 +1066,21 @@ $("ac").value="";await iniciar()}catch(e){msg("amsg","bad",esc(e.message))}};
 $("salir").onclick=async function(){await api("/logout","POST");cart=[];lines=[];pcart=[];cartPres=null;await iniciar()};
 
 function irA(v){
+CURRENT_VIEW=v;
 document.querySelectorAll(".tab").forEach(function(x){x.setAttribute("aria-selected",x.dataset.v===v)});
 if($("morebtn"))$("morebtn").setAttribute("data-active",MORE_TABS[v]?"true":"false");
 closeMore();
 ["prod","inv","comp","vent","hist","pres","cli","prv","caja","rep","resp","usr","cta"].forEach(function(s){$(s).hidden=s!==v});
+flushTab(v);
 if(v==="rep")cargarRep();if(v==="hist")cargarHist();if(v==="resp")cargarResp();if(v==="usr")cargarUsr()}
 document.querySelectorAll(".tab").forEach(function(b){if(b.dataset&&b.dataset.v)b.onclick=function(){irA(b.dataset.v)}});
-async function cargar(){CLI.data=can("clientes")?await api("/clientes"):[];PRV.data=can("proveedores")?await api("/proveedores"):[];P=await api("/productos");C=can("compras")?await api("/compras"):[];PR=can("presupuestos")?await api("/presupuestos"):[];CAJA=can("caja")?await api("/caja"):{abierta:false,historial:[],movimientos:[]};render()}
+async function cargar(){
+  var b=await api("/bootstrap");
+  CLI.data=b.clientes||[];PRV.data=b.proveedores||[];P=b.productos||[];
+  P.forEach(function(p){p._q=(p.nombre+" "+(p.medida||"")).toLowerCase()});
+  C=b.compras||[];PR=b.presupuestos||[];CAJA=b.caja||{abierta:false,historial:[],movimientos:[]};
+  render();
+}
 function calc(){var c=+$("pc").value||0,p=+$("pp").value||0,pr=rnd(c*(1+p/100)),g=pr-c;
 $("pcalc").innerHTML="Precio de venta: <b>"+fmt(pr)+" Gs.</b><br>Ganancia: "+fmt(g)+" Gs. · Margen sobre ventas: "+(pr?(g/pr*100).toFixed(1):0)+" %"}
 ["pc","pp"].forEach(function(i){$(i).oninput=calc});calc();
@@ -1086,7 +1127,7 @@ function pid(id){return P.filter(function(x){return x.id===id})[0]}
 function total(){return cart.reduce(function(s,l){var p=pid(l.id);return s+(p?p.precio_venta*l.q:0)},0)}
 function renderV(){var q=$("vq").value.toLowerCase();
 var h="<tr><th>Producto</th><th class=n>Precio</th><th class=n>Stock</th></tr>";
-P.filter(function(p){return(p.nombre+" "+p.medida).toLowerCase().indexOf(q)>-1}).forEach(function(p){
+P.filter(function(p){return(p._q||(p.nombre+" "+p.medida).toLowerCase()).indexOf(q)>-1}).forEach(function(p){
 h+='<tr class=add data-id="'+esc(p.id)+'"><td>'+esc(p.nombre)+" <span class=muted>"+esc(p.medida)+"</span></td><td class=n>"+fmt(p.precio_venta)+"</td><td class='n"+(p.stock_actual<=0?" low":"")+"'>"+p.stock_actual+"</td></tr>"});
 $("vlist").innerHTML=h;
 $("vlist").querySelectorAll(".add").forEach(function(r){r.onclick=function(){addCart(r.dataset.id)}});
@@ -1251,7 +1292,7 @@ function presupuestoPngBlob(d){
 }
 function renderPR(){var q=($("prq").value||"").toLowerCase();
 var h="<tr><th>Producto</th><th class=n>Precio</th><th class=n>Stock</th></tr>";
-P.filter(function(p){return(p.nombre+" "+p.medida).toLowerCase().indexOf(q)>-1}).forEach(function(p){
+P.filter(function(p){return(p._q||(p.nombre+" "+p.medida).toLowerCase()).indexOf(q)>-1}).forEach(function(p){
 h+='<tr class=add data-pr="'+esc(p.id)+'"><td>'+esc(p.nombre)+" <span class=muted>"+esc(p.medida)+"</span></td><td class=n>"+fmt(p.precio_venta)+"</td><td class='n"+(p.stock_actual<=0?" low":"")+"'>"+p.stock_actual+"</td></tr>"});
 $("prlist").innerHTML=h;
 $("prlist").querySelectorAll(".add").forEach(function(r){r.onclick=function(){var id=r.dataset.pr,l=pcart.filter(function(x){return x.id===id})[0];if(l)l.q++;else pcart.push({id:id,q:1});msg("prmsg","","");renderPR()}});
@@ -1370,7 +1411,7 @@ var INV={f:"todos",q:"",conteo:false,vals:{},aj:null},TIPO={compra:"Compra",vent
 function renderInv(){var uds=0,vc=0,vp=0,bajo=0,cero=0;
 P.forEach(function(p){uds+=p.stock_actual;if(p.costo_vigente!=null)vc+=p.stock_actual*p.costo_vigente;vp+=p.stock_actual*p.precio_venta;if(p.stock_actual<=p.stock_minimo)bajo++;if(p.stock_actual<=0)cero++});
 $("invres").innerHTML=[["Productos",P.length],["Unidades en stock",fmt(uds)],(can("ver_costos")?["Valor a costo",fmt(vc)+" Gs."]:null),["Valor a precio de venta",fmt(vp)+" Gs."],["En stock mínimo o menos",bajo],["Sin stock",cero]].filter(Boolean).map(function(x){return"<div class=kpi-card><div class=kpi-lbl>"+x[0]+"</div><div class=kpi-val>"+x[1]+"</div></div>"}).join("");
-var q=INV.q.toLowerCase(),L=P.filter(function(p){return(p.nombre+" "+p.medida).toLowerCase().indexOf(q)>-1&&(INV.f==="todos"||(INV.f==="bajo"&&p.stock_actual<=p.stock_minimo)||(INV.f==="cero"&&p.stock_actual<=0))});
+var q=INV.q.toLowerCase(),L=P.filter(function(p){return(p._q||(p.nombre+" "+p.medida).toLowerCase()).indexOf(q)>-1&&(INV.f==="todos"||(INV.f==="bajo"&&p.stock_actual<=p.stock_minimo)||(INV.f==="cero"&&p.stock_actual<=0))});
 var t=INV.conteo?"<tr><th>Producto</th><th class=n>En sistema</th><th class=n>Contado</th><th class=n>Diferencia</th></tr>":"<tr><th>Producto</th><th class=n>Stock</th><th class=n>Mínimo</th>"+(can("ver_costos")?"<th class=n>Valor a costo</th>":"")+"<th>Estado</th><th></th></tr>";
 if(!L.length)t+="<tr><td colspan=6 class=muted>"+(P.length?"No hay productos con ese filtro.":"Todavía no cargaste productos.")+"</td></tr>";
 L.forEach(function(p){var n=esc(p.nombre)+" <span class=muted>"+esc(p.medida)+"</span>";
@@ -1474,7 +1515,12 @@ function limpiarUsr(){usrEdit=null;["un","uu","uc"].forEach(function(i){$(i).val
 $("ux").onclick=function(){limpiarUsr();msg("um","","")};
 $("ug").onclick=async function(){try{if(usrEdit)await api("/usuarios/"+usrEdit,"PUT",{nombre:$("un").value,rol:$("ur").value,clave:$("uc").value});else await api("/usuarios","POST",{nombre:$("un").value,usuario:$("uu").value,clave:$("uc").value,rol:$("ur").value});limpiarUsr();msg("um","ok","Guardado.");await cargarUsr()}catch(e){msg("um","bad",esc(e.message))}};
 
-function render(){renderP();renderC();renderV();renderPR();renderCaja();CLI.render();PRV.render();fillRefs();renderInv()}
+function render(){
+  fillRefs();
+  DIRTY={prod:1,inv:1,comp:1,vent:1,pres:1,caja:1,cli:1,prv:1};
+  flushTab(CURRENT_VIEW);
+}
+window.addEventListener("hsf-data-changed",function(){if(ME)cargar()});
 iniciar();
 };
 
